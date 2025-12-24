@@ -5,6 +5,6 @@ build:
 	mvn clean package
 
 deploy: build
-	scp -P 6942 target/moneyball-1.1-SNAPSHOT.jar $(SERVER)
+	scp -P 6942 target/moneyball-server-1.0-SNAPSHOT.jar $(SERVER)
 
 .PHONY: build deploy

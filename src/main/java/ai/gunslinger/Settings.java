@@ -1,6 +1,7 @@
 package ai.gunslinger;
 
-import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import org.json.JSONObject;
 
 public class Settings {
@@ -21,11 +22,7 @@ public class Settings {
 
     private void loadConfiguration(String filePath) {
         try {
-            InputStream is = getClass().getClassLoader().getResourceAsStream(filePath);
-            if (is == null) {
-                throw new RuntimeException("Could not find resource: " + filePath);
-            }
-            String content = new String(is.readAllBytes());
+            String content = Files.readString(Paths.get(filePath));
 
             JSONObject json = new JSONObject(content);
             logFile = json.getString("log-file");

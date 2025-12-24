@@ -8,14 +8,22 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.RandomAccessFile;
 import java.net.InetSocketAddress;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class LogWebSocketServer extends WebSocketServer {
     private final String logFilePath;
     private volatile boolean running = true;
     private Thread tailThread;
+
+    private static final Pattern LOG_TIMESTAMP_PATTERN = Pattern.compile("^\\[(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})\\] (.*)$");
+    private static final DateTimeFormatter LOG_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter ISO_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS");
 
     public LogWebSocketServer(int port, String logFilePath) {
         super(new InetSocketAddress(port));
@@ -28,6 +36,7 @@ public class LogWebSocketServer extends WebSocketServer {
 
         // Send last 10 lines to the new client
         List<String> lastLines = getLastNLines(10);
+        Tools.log("Sending " + lastLines.size() + " historical lines to new client");
         for (String line : lastLines) {
             conn.send(createLogMessage(line));
         }
@@ -58,7 +67,27 @@ public class LogWebSocketServer extends WebSocketServer {
     private String createLogMessage(String line) {
         JSONObject log = new JSONObject();
         JSONObject logContent = new JSONObject();
-        logContent.put("message", line);
+
+        String message;
+        String timestamp;
+
+        Matcher matcher = LOG_TIMESTAMP_PATTERN.matcher(line);
+        if (matcher.matches()) {
+            String logTimestamp = matcher.group(1);
+            message = matcher.group(2);
+            try {
+                LocalDateTime dateTime = LocalDateTime.parse(logTimestamp, LOG_DATE_FORMAT);
+                timestamp = dateTime.format(ISO_FORMAT);
+            } catch (Exception e) {
+                timestamp = LocalDateTime.now().format(ISO_FORMAT);
+            }
+        } else {
+            message = line;
+            timestamp = LocalDateTime.now().format(ISO_FORMAT);
+        }
+
+        logContent.put("message", message);
+        logContent.put("timestamp", timestamp);
         log.put("LOG", logContent);
         return log.toString();
     }
@@ -68,8 +97,11 @@ public class LogWebSocketServer extends WebSocketServer {
         File file = new File(logFilePath);
 
         if (!file.exists()) {
+            Tools.log("Log file does not exist: " + logFilePath);
             return lines;
         }
+
+        Tools.log("Reading last " + n + " lines from: " + logFilePath + " (size: " + file.length() + " bytes)");
 
         try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
             long fileLength = raf.length();
@@ -112,27 +144,51 @@ public class LogWebSocketServer extends WebSocketServer {
     private void startTailing() {
         tailThread = new Thread(() -> {
             File file = new File(logFilePath);
-            long lastKnownPosition = file.exists() ? file.length() : 0;
+            boolean fileExisted = file.exists();
+            long lastKnownPosition = fileExisted ? file.length() : 0;
+
+            Tools.log("Starting tail on: " + logFilePath);
+            Tools.log("File exists: " + fileExisted + ", starting position: " + lastKnownPosition);
 
             while (running) {
                 try {
-                    if (file.exists() && file.length() > lastKnownPosition) {
+                    boolean fileExists = file.exists();
+                    long currentLength = fileExists ? file.length() : 0;
+
+                    if (fileExists && currentLength > lastKnownPosition) {
+                        Tools.log("File grew: " + lastKnownPosition + " -> " + currentLength + " bytes, reading new content");
                         try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
                             raf.seek(lastKnownPosition);
                             String line;
+                            int lineCount = 0;
                             while ((line = raf.readLine()) != null) {
                                 if (!line.isEmpty()) {
                                     broadcast(createLogMessage(line));
+                                    lineCount++;
                                 }
                             }
                             lastKnownPosition = raf.getFilePointer();
+                            Tools.log("Broadcasted " + lineCount + " new lines to " + getConnections().size() + " clients");
                         }
+                    } else if (!fileExists && fileExisted) {
+                        Tools.log("Log file was deleted, resetting position");
+                        lastKnownPosition = 0;
+                        fileExisted = false;
+                    } else if (fileExists && !fileExisted) {
+                        Tools.log("Log file was created");
+                        fileExisted = true;
+                        lastKnownPosition = 0;
                     }
                     Thread.sleep(100); // Poll every 100ms
+                } catch (InterruptedException e) {
+                    Tools.log("Tail thread interrupted");
+                    break;
                 } catch (Exception e) {
                     Tools.log("Error tailing log: " + e.getMessage());
+                    e.printStackTrace();
                 }
             }
+            Tools.log("Tail thread stopped");
         });
         tailThread.setDaemon(true);
         tailThread.start();
